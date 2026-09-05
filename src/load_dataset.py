@@ -33,38 +33,45 @@ def load_dataset(dataset_name: str, trained_model=True):
 
     if dataset_name == "bashapes":
         # gnnexplainer's dataset
-        # dataset = torch.load("data/bashapes/data.pt")
-        dataset = torch.load("data/bashapes/data.pt")
+        dataset_path = "data/bashapes/data.pt"
+        indices_path = "data/bashapes/indices.pt"
 
-        x = torch.FloatTensor(dataset["feat"])  # (1, 700, 10)
-        adj = torch.FloatTensor(dataset["adj"])  # (1, 700, 700)
-        labels = torch.LongTensor(dataset["labels"])  # (1, 700)
-        # labels map
-        # 1: middle
-        # 2: base
-        # 3: tip
+        if os.path.exists(dataset_path) and os.path.exists(indices_path):
+            dataset = torch.load(dataset_path)
 
-        # Reshaping and sparsifying
-        x = x.squeeze(0)
-        edge_index = dense_to_sparse(adj=adj)[0]
-        y = labels.squeeze(0)
+            x = torch.FloatTensor(dataset["feat"])  # (1, 700, 10)
+            adj = torch.FloatTensor(dataset["adj"])  # (1, 700, 700)
+            labels = torch.LongTensor(dataset["labels"])  # (1, 700)
 
-        # pyg's data object
-        data = Data(x=x, edge_index=edge_index, y=y)
-        del dataset, x, adj, labels, edge_index, y
+            # Reshaping and sparsifying
+            x = x.squeeze(0)
+            edge_index = dense_to_sparse(adj=adj)[0]
+            y = labels.squeeze(0)
 
-        # Train and test masks
-        indices = torch.load("data/bashapes/indices.pt")
-        indices["val"] = indices["test"][:len(indices["test"]) // 2]
-        indices["test"] = indices["test"][len(indices["test"]) // 2:]
+            # pyg's data object
+            data = Data(x=x, edge_index=edge_index, y=y)
+            del dataset, x, adj, labels, edge_index, y
 
-        data.train_mask = torch.full((data.num_nodes,), False)
-        data.val_mask = torch.full((data.num_nodes,), False)
-        data.test_mask = torch.full((data.num_nodes,), False)
+            # Train and test masks
+            indices = torch.load(indices_path)
+            indices["val"] = indices["test"][:len(indices["test"]) // 2]
+            indices["test"] = indices["test"][len(indices["test"]) // 2:]
 
-        data.train_mask[indices["train"]] = True
-        data.val_mask[indices["val"]] = True
-        data.test_mask[indices["test"]] = True
+            data.train_mask = torch.full((data.num_nodes,), False)
+            data.val_mask = torch.full((data.num_nodes,), False)
+            data.test_mask = torch.full((data.num_nodes,), False)
+
+            data.train_mask[indices["train"]] = True
+            data.val_mask[indices["val"]] = True
+            data.test_mask[indices["test"]] = True
+        else:
+            dataset = datasets.BAShapes()
+            data = dataset[0]
+            # BAShapes exposes a single graph without canonical splits, so use the
+            # explanation mask for evaluation and discovery.
+            data.train_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+            data.val_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+            data.test_mask = data.expl_mask.to(torch.bool)
 
         # Model
         model = gnns.Gnnexplainer_GCN(
@@ -95,7 +102,7 @@ def load_dataset(dataset_name: str, trained_model=True):
         dataset.num_classes = len(dataset.label_names)
 
         nx_g = pyg.utils.to_networkx(dataset, to_undirected=True)
-        edge_index = torch.tensor(list(nx_g.edges())).T
+        edge_index = torch.tensor(list(nx_g.edges()), dtype=torch.long).T.contiguous()
         # make this graph disconnected , that is, 0 edges
         # edge_index = torch.tensor([[0, 0], [0, 0]], dtype=torch.long)
         category_desc = pd.read_csv(
@@ -326,9 +333,14 @@ def load_dataset(dataset_name: str, trained_model=True):
             root="data/minesweeper", name="Minesweeper")
         data = dataset[0]
 
-        # If train/val/test masks are not provided, create random splits:
-        num_nodes = data.num_nodes
-        if not hasattr(data, 'train_mask'):
+        # Ensure 1D masks across splits
+        if hasattr(data, 'train_mask') and data.train_mask.ndim == 2:
+            data.train_mask = data.train_mask[:, 0]
+            data.val_mask = data.val_mask[:, 0]
+            data.test_mask = data.test_mask[:, 0]
+        elif not hasattr(data, 'train_mask'):
+            # If train/val/test masks are not provided, create random splits:
+            num_nodes = data.num_nodes
             perm = torch.randperm(num_nodes)
             train_size = int(0.6 * num_nodes)
             val_size = int(0.2 * num_nodes)
@@ -349,7 +361,7 @@ def load_dataset(dataset_name: str, trained_model=True):
                     num_layers=3,
                     dropout=0.5)
         if os.path.exists("data/minesweeper/model.pt"):
-            model.load_state_dict(torch.load("data/minesweeper/model.pt"))
+            model.load_state_dict(torch.load("data/minesweeper/model.pt", map_location="cpu"))
         model.eval()
         with torch.no_grad():
             out, node_embeddings = model(data.x, data.edge_index)

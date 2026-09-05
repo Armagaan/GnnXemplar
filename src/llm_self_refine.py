@@ -85,7 +85,7 @@ with open(f'data/{args.dataset}/knn.pkl', 'rb') as f:
     knn = pickle.load(f)
 
 # LLM model parameters
-GOOGLE_API_KEY = 'YOUR_API_KEY_HERE'
+GOOGLE_API_KEY = os.getenv("GEMINI_API_KEY", "YOUR_API_KEY_HERE")
 genai.configure(api_key=GOOGLE_API_KEY)
 gemini_model = genai.GenerativeModel("gemini-1.5-flash")
 
@@ -272,7 +272,7 @@ def generate_node_description(node, data):
         node_description['features'] = data.raw_text[node]
 
     # Compute 1-hop neighborhood using k_hop_subgraph
-    node_tensor = torch.tensor([node])
+    node_tensor = torch.tensor([int(node)], dtype=torch.long)
     sub_nodes_1, _, _, _ = k_hop_subgraph(
         node_tensor, 1, data.edge_index, relabel_nodes=False
     )
